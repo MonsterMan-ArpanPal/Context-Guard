@@ -37,6 +37,7 @@ class HealthResponse(BaseModel):
     documents: int
     chunks: int
     notes: list[str]
+    detector: dict[str, Any] = {}
 
 
 class BenchmarkResponse(BaseModel):

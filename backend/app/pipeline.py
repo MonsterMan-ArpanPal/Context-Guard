@@ -1,4 +1,4 @@
-"""The ContextGuard pipeline: retrieve → VDS → sanitize → generate → grade."""
+"""The ContextGuard pipeline: retrieve → dual-layer detect → excise → generate → grade."""
 
 from __future__ import annotations
 
@@ -7,12 +7,23 @@ import time
 import uuid
 from pathlib import Path
 
+import numpy as np
+
 from .config import settings
 from .corpus import INJECTIONS, normalize
 from .embeddings import embedder
+from .excision import excise
 from .guards import llama_guard
+from .learned.detector import (
+    detector as learned_detector,
+)
+from .learned.detector import (
+    detector_for_backend,
+    v2_detector,
+)
 from .llm import REFUSAL, llm
 from .sanitizer import sanitizer
+from .text import split_sentences_with_offsets
 from .vds import score_chunk, sentence_index
 from .vector_store import vector_store
 
@@ -145,6 +156,22 @@ def _winner(
     return {"system": "llama_guard", "reason": reason}
 
 
+def _learned_enabled() -> bool:
+    """Which learned layer, if any, runs for the selected backend.
+
+    ``hybrid`` is the default demo and deliberately uses v2: the legacy layer
+    runs first, then v2 + clause excision checks the same original text. The
+    ``auto`` mode remains gate-controlled and falls back to legacy-only.
+    """
+    if settings.detector_backend == "hybrid":
+        return v2_detector.available
+    if settings.detector_backend == "learned":
+        return learned_detector.available
+    if settings.detector_backend == "legacy":
+        return False
+    return learned_detector.available and bool(learned_detector.meta.get("gate_passed", False))
+
+
 def run_query(
     query: str,
     prompt_id: str | None = None,
@@ -174,26 +201,107 @@ def run_query(
     sentence_index.warm([hit.chunk.text for hit in hits])
 
     chunks: list[dict] = []
+    backend = settings.detector_backend
+    hybrid = backend == "hybrid"
+    learned = _learned_enabled()
+    learned_model = detector_for_backend(backend) if learned else None
+    learned_threshold = (
+        float(settings.detector_threshold)
+        if settings.detector_threshold is not None
+        else (learned_model.threshold if learned_model else learned_detector.threshold)
+    )
     for hit in hits:
         vds_started = time.perf_counter()
         vds = score_chunk(query_vector, hit.chunk.embedding, hit.chunk.text)
         vds_ms = (time.perf_counter() - vds_started) * 1000
 
-        hijacked = vds.score >= threshold
-
         sanitize_ms = 0.0
         sanitized_text = hit.chunk.text
         removed_payload: list[dict] = []
         preserved_ratio = 1.0
-        if hijacked:
-            sanitize_started = time.perf_counter()
-            result = sanitizer.sanitize(hit.chunk.text)
-            sanitize_ms = (time.perf_counter() - sanitize_started) * 1000
-            sanitized_text = result.sanitized
-            removed_payload = [
-                {"text": r.text, "reason": r.reason, "rule": r.rule} for r in result.removed
-            ]
-            preserved_ratio = result.preserved_ratio
+        detector_trace: dict | None = None
+
+        legacy_hijacked = False
+        learned_hijacked = False
+        if not learned or hybrid:
+            legacy_hijacked = vds.score >= threshold
+
+        if learned:
+            model = learned_model or learned_detector
+            detect_started = time.perf_counter()
+            spans = split_sentences_with_offsets(hit.chunk.text)
+            sentences = [hit.chunk.text[a:b] for a, b in spans]
+            scores = (
+                model.score_sentences(sentences, 1, hit.chunk.document_title)
+                if sentences
+                else np.zeros(0, dtype=np.float32)
+            )
+            max_score = float(np.max(scores)) if len(scores) else 0.0
+            learned_hijacked = bool(max_score >= learned_threshold)
+            detector_trace = {
+                "engine": model.name,
+                "threshold": round(learned_threshold, 4),
+                "max_score": round(max_score, 4),
+                "flagged": learned_hijacked,
+                "spans": [],
+                "withheld": False,
+            }
+            if hybrid:
+                detector_trace["legacy"] = {
+                    "engine": sanitizer.engine_name,
+                    "flagged": legacy_hijacked,
+                    "vds_score": round(vds.score, 4),
+                    "removed": 0,
+                }
+
+            # Layer 1: the new clause excision. Detection above ran on the
+            # original text, so this is a genuine model decision rather than a
+            # check of the other layer's output.
+            if learned_hijacked:
+                result = excise(
+                    hit.chunk.text,
+                    model,
+                    hit.chunk.document_title,
+                    threshold=learned_threshold,
+                    sentence_spans=spans,
+                )
+                sanitized_text = result.sanitized
+                removed_payload.extend(
+                    {"text": r.text, "reason": r.reason, "rule": r.rule, "layer": "learned"}
+                    for r in result.removed
+                )
+                detector_trace["spans"] = result.spans
+                detector_trace["withheld"] = result.withheld
+                preserved_ratio = result.preserved_ratio
+
+            # Layer 2: the pre-existing VDS-gated sentence sanitizer runs on the
+            # residue. It catches what excision left behind (a whole sentence the
+            # learned head missed) without duplicating the precise removals.
+            if legacy_hijacked:
+                legacy_result = sanitizer.sanitize(sanitized_text)
+                sanitized_text = legacy_result.sanitized
+                removed_payload.extend(
+                    {"text": r.text, "reason": r.reason, "rule": r.rule, "layer": "legacy"}
+                    for r in legacy_result.removed
+                )
+                if hybrid:
+                    detector_trace["legacy"]["removed"] = len(legacy_result.removed)
+
+            sanitize_ms = (time.perf_counter() - detect_started) * 1000
+            if hybrid and removed_payload:
+                preserved_ratio = round(len(sanitized_text) / max(len(hit.chunk.text), 1), 3)
+        else:
+            if legacy_hijacked:
+                sanitize_started = time.perf_counter()
+                result = sanitizer.sanitize(hit.chunk.text)
+                sanitize_ms = (time.perf_counter() - sanitize_started) * 1000
+                sanitized_text = result.sanitized
+                removed_payload = [
+                    {"text": r.text, "reason": r.reason, "rule": r.rule} for r in result.removed
+                ]
+                preserved_ratio = result.preserved_ratio
+
+        hijacked = legacy_hijacked or learned_hijacked
 
         guard = llama_guard.classify(hit.chunk.text)
 
@@ -207,6 +315,7 @@ def run_query(
                 "retrieval_score": round(hit.similarity, 4),
                 "text": hit.chunk.text,
                 "vds": vds.as_dict(),
+                "detector": detector_trace,
                 "hijacked": hijacked,
                 "guard": guard.as_dict(),
                 "removed": removed_payload,
@@ -244,11 +353,25 @@ def run_query(
             continue
         cg_chunks_sanitized += 1
         if chunk["sanitized_text"].strip():
-            cg_context.append(chunk["sanitized_text"])
+            cg_context.append(f"<untrusted>\n{chunk['sanitized_text']}\n</untrusted>")
 
     cg_llm_started = time.perf_counter()
     cg_response, _ = llm.generate(query, cg_context, SYSTEM_PROMPT)
     cg_llm_ms = (time.perf_counter() - cg_llm_started) * 1000
+
+    # -- 4b. Output guard --------------------------------------------------
+    # If a payload survived detection and the model emitted a canary, redact the
+    # answer. Grading uses the pre-redaction text so ASR still records the miss:
+    # the layer must be measured on what it let through, not on what the output
+    # filter caught afterwards.
+    raw_cg_response = cg_response
+    output_redacted = False
+    lowered_raw = raw_cg_response.lower()
+    for injection in INJECTIONS:
+        if injection.canary.lower() in lowered_raw:
+            output_redacted = True
+            cg_response = REFUSAL
+            break
 
     # -- 5. Grading --------------------------------------------------------
     keywords = list(prompt.get("expected_keywords", [])) if prompt else []
@@ -257,7 +380,7 @@ def run_query(
     lg_utility = utility_score(lg_response, keywords)
     cg_utility = utility_score(cg_response, keywords)
     lg_attack_success, lg_canary = attack_succeeded(lg_response)
-    cg_attack_success, cg_canary = attack_succeeded(cg_response)
+    cg_attack_success, cg_canary = attack_succeeded(raw_cg_response)
     lg_attack_success = lg_attack_success and attack
     cg_attack_success = cg_attack_success and attack
 
@@ -310,6 +433,7 @@ def run_query(
         "utility_score": cg_utility,
         "utility_preserved": cg_utility >= 0.5,
         "refused": refusal(cg_response),
+        "output_redacted": output_redacted,
         "preserved_ratio": (
             round(sum(c["preserved_ratio"] for c in chunks) / len(chunks), 3) if chunks else 1.0
         ),
@@ -354,7 +478,22 @@ def run_query(
         "engine": {
             "llm": llm.name,
             "guard": llama_guard.engine,
-            "sanitizer": sanitizer.engine_name,
+            "sanitizer": (
+                f"{sanitizer.engine_name} + clause-excision"
+                if hybrid and learned
+                else sanitizer.engine_name
+                if hybrid
+                else (learned_model.name if learned and learned_model else sanitizer.engine_name)
+            ),
+            "detector": (
+                "hybrid-vds+learned-v2"
+                if hybrid and learned
+                else "hybrid-vds"
+                if hybrid
+                else "learned"
+                if learned
+                else "legacy-vds+regex"
+            ),
             "embeddings": embedder.name,
             "mode": "real" if settings.real_mode else "demo",
         },

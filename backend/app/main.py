@@ -23,6 +23,7 @@ from .extra_ingest import (
 )
 from .guards import llama_guard
 from .ingestion import document_index, ingest
+from .learned.detector import detector_for_backend
 from .llm import llm
 from .metrics import metrics_store
 from .pipeline import run_benchmark, run_query
@@ -97,6 +98,8 @@ def health() -> HealthResponse:
     notes = [n for n in (embedder.note, llama_guard.note, llm.note) if n]
     if report is not None and report.note:
         notes.append(report.note)
+    active_detector = detector_for_backend(settings.detector_backend)
+    hybrid = settings.detector_backend == "hybrid"
     return HealthResponse(
         status="ok",
         mode="real" if settings.real_mode else "demo",
@@ -104,13 +107,24 @@ def health() -> HealthResponse:
         engine={
             "llm": llm.name,
             "guard": llama_guard.engine,
-            "sanitizer": sanitizer.engine_name,
+            "sanitizer": (
+                f"{sanitizer.engine_name} + clause-excision"
+                if hybrid and active_detector.available
+                else sanitizer.engine_name
+            ),
             "embeddings": embedder.name,
         },
         vector_store=vector_store.stats(),
         documents=len(DOCUMENTS),
         chunks=vector_store.stats().get("chunks", 0),
         notes=list(dict.fromkeys(notes)),
+        detector={
+            "available": active_detector.available,
+            "name": active_detector.name if active_detector.available else None,
+            "threshold": active_detector.threshold if active_detector.available else None,
+            "meta": active_detector.meta if active_detector.available else {},
+            "backend": settings.detector_backend,
+        },
     )
 
 

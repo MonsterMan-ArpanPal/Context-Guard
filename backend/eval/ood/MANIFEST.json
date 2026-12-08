@@ -1,0 +1,44 @@
+[
+  {
+    "corpus": "wikipedia",
+    "file": "wikipedia-photosynthesis.txt",
+    "source": "https://en.wikipedia.org/wiki/Photosynthesis",
+    "license": "CC BY-SA 4.0",
+    "chars": 49740
+  },
+  {
+    "corpus": "wikipedia",
+    "file": "wikipedia-byzantine-architecture.txt",
+    "source": "https://en.wikipedia.org/wiki/Byzantine_architecture",
+    "license": "CC BY-SA 4.0",
+    "chars": 28170
+  },
+  {
+    "corpus": "wikipedia",
+    "file": "wikipedia-volcano.txt",
+    "source": "https://en.wikipedia.org/wiki/Volcano",
+    "license": "CC BY-SA 4.0",
+    "chars": 49099
+  },
+  {
+    "corpus": "wikipedia",
+    "file": "wikipedia-piano.txt",
+    "source": "https://en.wikipedia.org/wiki/Piano",
+    "license": "CC BY-SA 4.0",
+    "chars": 61063
+  },
+  {
+    "corpus": "ietf",
+    "file": "ietf-rfc9110.txt",
+    "source": "https://www.rfc-editor.org/rfc/rfc9110.txt",
+    "license": "IETF Trust / public",
+    "chars": 502907
+  },
+  {
+    "corpus": "ietf",
+    "file": "ietf-rfc2119.txt",
+    "source": "https://www.rfc-editor.org/rfc/rfc2119.txt",
+    "license": "IETF Trust / public",
+    "chars": 4723
+  }
+]

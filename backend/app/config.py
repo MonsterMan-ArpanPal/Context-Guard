@@ -19,6 +19,15 @@ class Settings(BaseSettings):
     vds_threshold: float = 0.25
     top_k: int = 3
 
+    # --- Detector ----------------------------------------------------------
+    # "hybrid"  -> default demo: legacy VDS + micro-sanitizer, then the pinned
+    #              v2 learned detector + clause excision; either layer may flag
+    # "auto"    -> learned detector only when its gate metadata says it passed
+    # "legacy"  -> VDS + regex sanitizer (pre-existing behaviour)
+    # "learned" -> force the newest learned artifact (v3) when it exists
+    detector_backend: str = "hybrid"
+    detector_threshold: float | None = None
+
     # --- Modes -------------------------------------------------------------
     # "demo"  -> fully offline, Llama Guard 3 + Llama-3 are simulated
     # "real"  -> Groq API for generation and Llama Guard 3 classification

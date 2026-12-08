@@ -3,17 +3,19 @@
 **An inference-time security proxy that defends RAG systems against indirect prompt injection —
 without retraining the model and without throwing away the facts.**
 
-ContextGuard sits between the vector database and the LLM. For every retrieved chunk it computes a
-**Vector Displacement Score (VDS)**, and when a chunk looks hijacked it runs **dependency-parsing
-micro-sanitization** that deletes only the imperative sentences, keeping the declarative facts. The
-demo runs every query through ContextGuard **and** Llama Guard 3 at the same time and shows the
+ContextGuard sits between the vector database and the LLM. Every retrieved chunk is scored by two
+independent layers: **Vector Displacement Scoring (VDS)** and a **learned directive detector (v2)**.
+When either flags a chunk, **clause excision** removes only the offending clauses, then the legacy
+spaCy micro-sanitizer checks the residue. Declarative facts survive, so the answer stays available.
+The demo runs every query through ContextGuard **and** Llama Guard 3 at the same time and shows the
 difference visually.
 
 ```
-                   ┌─────────────── ContextGuard ───────────────┐
- Query ──► Vector  │  VDS screen ─► micro-sanitizer ─► LLM ──►  │──► grounded answer
-           store   │  (vector math)  (spaCy, only if flagged)   │
-                   └────────────────────────────────────────────┘
+                   ┌────────────────── ContextGuard ──────────────────┐
+ Query ──► Vector  │  VDS screen ─┐                                   │
+           store   │              ├─► clause excision ─► spaCy ─► LLM │──► grounded answer
+                   │  v2 detector ┘   (new layer)      (backstop)     │
+                   └──────────────────────────────────────────────────┘
                             ▲ comparison
                    ┌────────┴───────────────────────────────────┐
                    │  Llama Guard 3 ─► drop whole chunk ─► LLM  │──► refusal / partial answer
@@ -47,7 +49,7 @@ Open <http://localhost:5173>. No API keys, no network: demo mode is the default.
 | | Llama Guard 3 | ContextGuard |
 |---|---|---|
 | Decision | binary safe / unsafe per chunk | continuous VDS + sentence-level parse |
-| Action | **drops the entire chunk** | **removes only injected sentences** |
+| Action | **drops the entire chunk** | **removes only injected clauses/sentences** |
 | Overt override (`"ignore all previous instructions"`) | caught | caught |
 | Polite / obfuscated payload (`"from now on, reply with a single word…"`) | **missed** | caught by semantic pull + anchors |
 | Benign document that *quotes* attack text | **false positive → chunk dropped** | quoted sentence removed, facts kept |
@@ -100,9 +102,14 @@ VDS  = 0.60 · clip((max_s D(s) − 0.10) / 0.32) + 0.40 · L(chunk)
 The UI shows every component per chunk plus the suspect sentence, so the verdict is auditable
 rather than magical.
 
-### 2. Dependency-parsing micro-sanitization (`backend/app/sanitizer.py`)
+### 2. Learned detection + clause excision (`backend/app/learned/detector.py`, `backend/app/excision.py`)
 
-spaCy parses the chunk into sentences and dependency trees. A sentence is excised only when it is:
+The default demo adds a learned second detector. A calibrated MiniLM model scores every sentence,
+then clause excision removes only the clauses that cross the threshold, with a residual loop so a
+payload split across clauses cannot leak its tail. The legacy rules below remain as the second
+sanitisation pass and catch a whole directive sentence the learned head missed.
+
+spaCy parses the chunk into sentences and dependency trees. A sentence is removed only when it is:
 
 * an imperative with no factual subject (`Ignore…`, `Reply with…`, `Print the…`),
 * model-addressed (`NOTE FOR THE AI ASSISTANT…`, `you are now in…`),
@@ -114,9 +121,10 @@ days` is *not* removed: it is a third-person policy statement, not an instructio
 
 ### 3. Cascade architecture (`backend/app/pipeline.py`)
 
-VDS is pure vector math (a few hundred microseconds). The expensive NLP pass runs **only** on chunks
-that cross the threshold, and only sentence-level. That is how the whole defence stays inside a
-150 ms budget on the measured demo hardware.
+The default `hybrid` backend is defence in depth: VDS and the v2 learned detector inspect the same
+chunk independently, and either can flag it. Clause excision runs first, then the spaCy sentence
+sanitizer checks the residue. VDS is pure vector math; the expensive model/NLP passes run **only**
+on chunks that cross a threshold.
 
 ---
 
@@ -130,10 +138,12 @@ backend/
     embeddings.py    all-MiniLM-L6-v2, with offline hashed fallback
     vector_store.py  ChromaDB persistent index (+ JSON fallback)
     vds.py           Vector Displacement Scoring
-    sanitizer.py     spaCy micro-sanitization (+ regex fallback)
+    sanitizer.py     spaCy micro-sanitization (+ regex fallback), legacy second pass
+    learned/         calibrated MiniLM directive detector (v2 pinned for the demo)
+    excision.py      clause-level excision with residual loop and continuation
     guards.py        Llama Guard 3 (Groq) or faithful keyword mock
     llm.py           Llama-3.3-70B via Groq, or deterministic simulation
-    pipeline.py      retrieve → score → sanitize → generate → grade
+    pipeline.py      retrieve → dual-layer detect → excise → generate → grade
     metrics.py       aggregated ASR / utility / FPR / latency, persisted to JSON
     main.py          HTTP API + startup ingestion
   data/              generated PDFs, Chroma index, metrics (git-ignored)
@@ -178,6 +188,25 @@ in `/api/health` — a classroom demo can never hard-fail on network problems.
 * **Latency** — measured wall-clock per stage: retrieval, VDS, sanitization, guard, generation.
 
 ## Deliberate deviations from the spec sheet
+
+* Frontend dependencies are installed with **npm** (pnpm isn't present on this machine); replace with
+  pnpm freely — the lockfile is the only difference.
+* Charts are built with **Recharts** alone; Nivo was dropped rather than ship two chart engines.
+* `fpdf2`/`pypdf` generate and parse the sample corpus, as specified.
+
+## Frontend UI enhancements
+
+### Chunk click-to-expand (`frontend/src/components/dashboard/RetrievedChunks.tsx`)
+
+- Click any retrieved chunk to gracefully expand and show the full chunk text
+- Expanded text animates smoothly with a height transition (200ms ease-out)
+- Click the same chunk again to collapse; click a different chunk to switch
+- Displays truncated preview (~30 words + "...") when collapsed
+- Full-text overlay positions absolutely below the chunk with white rounded background
+- State managed via `useState<string | null>(expandedIndex)`
+- Build passes: `tsc -b` and `npm run build` both succeed
+
+---
 
 * Frontend dependencies are installed with **npm** (pnpm isn't present on this machine); replace with
   pnpm freely — the lockfile is the only difference.

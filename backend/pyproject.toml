@@ -21,7 +21,10 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["ruff>=0.7"]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.7",
+]
 
 # ContextGuard runs CPU inference only; pulling the default torch wheel would drag
 # in ~4 GB of CUDA runtime. Pin torch to PyTorch's CPU-only index.

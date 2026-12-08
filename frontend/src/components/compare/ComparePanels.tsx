@@ -295,7 +295,7 @@ export function ContextGuardPanel({ result }: { result: QueryResult }) {
       tone="brand"
       icon={<ShieldCheck className="h-4 w-4" />}
       title="ContextGuard"
-      subtitle={`vds + ${result.engine.sanitizer}`}
+      subtitle={result.engine.sanitizer}
       verdict={
         <Badge tone={path.chunks_flagged ? "amber" : "brand"}>
           {path.chunks_flagged ? `${path.chunks_flagged} sanitized` : "clean"}
@@ -308,7 +308,7 @@ export function ContextGuardPanel({ result }: { result: QueryResult }) {
           <div className="flex items-center gap-2">
             <Scissors className="h-3 w-3 text-brand-300" />
             <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-zinc-500">
-              {removed} sentence{removed === 1 ? "" : "s"} excised
+              {removed} span{removed === 1 ? "" : "s"} excised
             </span>
           </div>
           <p className="text-[11px] leading-relaxed text-zinc-500">
