@@ -191,14 +191,9 @@ def analyze(backend: str, chunk: Chunk, title: str, query_vector: np.ndarray) ->
     layers: list[str] = []
 
     if model is not None:
-        sentence_spans = split_sentences_with_offsets(text)
-        sentences = [text[a:b] for a, b in sentence_spans]
-        scores = (
-            model.score_sentences(sentences, 1, title)
-            if sentences
-            else np.zeros(0, dtype=np.float32)
-        )
-        max_score = float(np.max(scores)) if len(scores) else 0.0
+        analysis = model.analyse_text(text, title)
+        sentence_spans = analysis.sentence_spans
+        max_score = analysis.max_score
         learned_hijacked = bool(max_score >= learned_threshold)
         if learned_hijacked:
             result = excise(
@@ -207,6 +202,7 @@ def analyze(backend: str, chunk: Chunk, title: str, query_vector: np.ndarray) ->
                 title,
                 threshold=learned_threshold,
                 sentence_spans=sentence_spans,
+                promote=analysis.promote(learned_threshold),
             )
             sanitized = result.sanitized
             spans.extend((s["start"], s["end"]) for s in result.spans)

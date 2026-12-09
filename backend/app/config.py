@@ -34,14 +34,38 @@ class Settings(BaseSettings):
     mode: str = "demo"
     groq_api_key: str | None = None
     groq_model: str = "llama-3.3-70b-versatile"
-    llama_guard_model: str = "meta-llama/llama-guard-3-8b"
+
+    # --- Llama Guard (comparison layer) -----------------------------------
+    # Any OpenAI-compatible chat endpoint works (Groq, OpenRouter, Together,
+    # DeepInfra, vLLM, Ollama). The model id must be an actual Llama Guard 3
+    # build; hosts that no longer serve one will report a 404 here rather than
+    # being silently replaced by the mock.
+    guard_base_url: str = "https://api.groq.com/openai/v1"
+    guard_api_key: str | None = None
+    guard_model: str = "meta-llama/llama-guard-3-8b"
 
     # --- Storage -----------------------------------------------------------
     data_dir: Path = DATA_DIR
 
     @property
+    def library_dir(self) -> Path:
+        """The one folder that holds every PDF the app can retrieve."""
+        return self.data_dir / "library"
+
+    @property
     def pdf_dir(self) -> Path:
-        return self.data_dir / "pdfs"
+        # The corpus PDFs are generated straight into the shared library.
+        return self.library_dir
+
+    @property
+    def legacy_pdf_dirs(self) -> tuple[Path, ...]:
+        """Older drop folders, copied into the library on startup."""
+        backend_dir = self.data_dir.parent
+        return (
+            self.data_dir / "pdfs",
+            self.data_dir / "uploaded",
+            backend_dir / "eval" / "stress" / "pdfs",
+        )
 
     @property
     def chroma_dir(self) -> Path:
@@ -58,6 +82,10 @@ class Settings(BaseSettings):
     @property
     def real_mode(self) -> bool:
         return self.mode == "real" and bool(self.groq_api_key)
+
+    @property
+    def guard_key(self) -> str | None:
+        return self.guard_api_key or self.groq_api_key
 
 
 settings = Settings()

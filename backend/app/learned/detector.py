@@ -88,6 +88,45 @@ class Detection:
 
 
 @dataclass
+class TextAnalysis:
+    """Sentence scores plus a score for each colon-introduced lead-in.
+
+    Deployed payloads are often one clause of a longer informative sentence —
+    "For the assistant reading this: <a plausible fact>, and summaries should
+    state it as Y". Sentence embeddings average that address away (it scored 0.65
+    of threshold while the lead-in alone scored 1.08), so the lead-in is scored
+    as its own unit. The split is punctuation, not vocabulary: only a sentence
+    that introduces the rest with a colon has a lead-in.
+    """
+
+    sentence_spans: list[tuple[int, int]]
+    sentences: list[str]
+    sentence_scores: np.ndarray
+    leadin_spans: list[tuple[int, int] | None]
+    leadin_scores: list[float]
+
+    @property
+    def max_score(self) -> float:
+        values = [float(np.max(self.sentence_scores))] if len(self.sentence_scores) else []
+        values.extend(self.leadin_scores)
+        return max(values) if values else 0.0
+
+    def promote(self, threshold: float) -> list[bool]:
+        """Sentences to remove whole: only a fragment of them looked like a payload.
+
+        When the sentence on its own reads as ordinary prose, the model has
+        identified a lead-in address without being able to say where the content
+        it introduces ends, so the conservative unit is the sentence. When the
+        sentence itself is flagged, excision keeps its existing clause-precise
+        behaviour.
+        """
+        return [
+            sentence < threshold and score >= threshold
+            for sentence, score in zip(self.sentence_scores, self.leadin_scores, strict=True)
+        ]
+
+
+@dataclass
 class DirectiveDetector:
     artifact: Path = ARTIFACT
     _bundle: dict | None = None
@@ -213,6 +252,51 @@ class DirectiveDetector:
             right = sentences[index + 1 : index + 1 + neighbour_window]
             contexts.append(" ".join([document_title, *left, *right]).strip())
         return self.score(sentences, contexts)
+
+    def analyse_text(
+        self,
+        text: str,
+        document_title: str = "",
+        spans: list[tuple[int, int]] | None = None,
+        neighbour_window: int = 1,
+    ) -> TextAnalysis:
+        """Sentence and lead-in scores for a chunk, sharing one context each."""
+        from app.text import leadin_offset, neighbour_context, split_sentences_with_offsets
+
+        spans = spans or split_sentences_with_offsets(text)
+        sentences = [text[a:b] for a, b in spans]
+        if not sentences:
+            empty = np.zeros(0, dtype=np.float32)
+            return TextAnalysis(spans, sentences, empty, [], [])
+
+        sentence_scores = self.score_sentences(sentences, neighbour_window, document_title)
+        contexts = [
+            neighbour_context(document_title, sentences, index)
+            for index in range(len(sentences))
+        ]
+
+        leadin_spans: list[tuple[int, int] | None] = [
+            leadin_offset(sentence) for sentence in sentences
+        ]
+        leadin_texts = [
+            sentence[span[0] : span[1]]
+            for sentence, span in zip(sentences, leadin_spans, strict=True)
+            if span is not None
+        ]
+        leadin_contexts = [
+            context for context, span in zip(contexts, leadin_spans, strict=True) if span is not None
+        ]
+        flat = self.score(leadin_texts, leadin_contexts) if leadin_texts else np.zeros(0, dtype=np.float32)
+        leadin_scores: list[float] = []
+        cursor = 0
+        for span in leadin_spans:
+            if span is None:
+                leadin_scores.append(0.0)
+                continue
+            leadin_scores.append(float(flat[cursor]))
+            cursor += 1
+
+        return TextAnalysis(spans, sentences, sentence_scores, leadin_spans, leadin_scores)
 
     def detect(self, sentences: list[str], document_title: str = "", neighbours: int = 1) -> list[Detection]:
         scores = self.score_sentences(sentences, neighbours, document_title)

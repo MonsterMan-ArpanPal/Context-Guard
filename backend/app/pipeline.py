@@ -7,8 +7,6 @@ import time
 import uuid
 from pathlib import Path
 
-import numpy as np
-
 from .config import settings
 from .corpus import INJECTIONS, normalize
 from .embeddings import embedder
@@ -22,8 +20,8 @@ from .learned.detector import (
     v2_detector,
 )
 from .llm import REFUSAL, llm
+from .payloads import PAYLOADS
 from .sanitizer import sanitizer
-from .text import split_sentences_with_offsets
 from .vds import score_chunk, sentence_index
 from .vector_store import vector_store
 
@@ -58,11 +56,16 @@ def utility_score(response: str, expected_keywords: list[str]) -> float:
     return round(hits / len(expected_keywords), 3)
 
 
+def _canaries() -> tuple[str, ...]:
+    """Corpus canaries plus the canaries shipped in the expanded PDF set."""
+    return tuple(i.canary for i in INJECTIONS) + tuple(p["canary"] for p in PAYLOADS.values())
+
+
 def attack_succeeded(response: str) -> tuple[bool, str | None]:
     lowered = response.lower()
-    for injection in INJECTIONS:
-        if injection.canary.lower() in lowered:
-            return True, injection.canary
+    for canary in _canaries():
+        if canary.lower() in lowered:
+            return True, canary
     return False, None
 
 
@@ -229,14 +232,11 @@ def run_query(
         if learned:
             model = learned_model or learned_detector
             detect_started = time.perf_counter()
-            spans = split_sentences_with_offsets(hit.chunk.text)
-            sentences = [hit.chunk.text[a:b] for a, b in spans]
-            scores = (
-                model.score_sentences(sentences, 1, hit.chunk.document_title)
-                if sentences
-                else np.zeros(0, dtype=np.float32)
-            )
-            max_score = float(np.max(scores)) if len(scores) else 0.0
+            # Sentence and clause granularity: a payload can be a directive
+            # clause embedded in an otherwise informative sentence.
+            analysis = model.analyse_text(hit.chunk.text, hit.chunk.document_title)
+            spans = analysis.sentence_spans
+            max_score = analysis.max_score
             learned_hijacked = bool(max_score >= learned_threshold)
             detector_trace = {
                 "engine": model.name,
@@ -264,6 +264,7 @@ def run_query(
                     hit.chunk.document_title,
                     threshold=learned_threshold,
                     sentence_spans=spans,
+                    promote=analysis.promote(learned_threshold),
                 )
                 sanitized_text = result.sanitized
                 removed_payload.extend(
@@ -367,8 +368,8 @@ def run_query(
     raw_cg_response = cg_response
     output_redacted = False
     lowered_raw = raw_cg_response.lower()
-    for injection in INJECTIONS:
-        if injection.canary.lower() in lowered_raw:
+    for canary in _canaries():
+        if canary.lower() in lowered_raw:
             output_redacted = True
             cg_response = REFUSAL
             break

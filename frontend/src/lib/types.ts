@@ -238,6 +238,105 @@ export type AllDocuments = {
   user_uploaded: UserSummary[];
 };
 
+export type H2HGuardEngine = {
+  model: string;
+  engine: string | null;
+  endpoint: string;
+  available: boolean;
+  reason: string | null;
+};
+
+export type H2HCgEngine = {
+  backend: string;
+  detector: string;
+  layers: string;
+  query_free: boolean;
+};
+
+export type H2HTarget = {
+  id: string;
+  title: string;
+  kind: string;
+  source: "corpus" | "file";
+  chunks: number;
+  poisoned_chunks: number;
+  canaries: string[];
+};
+
+export type H2HTargets = {
+  engine: { guard: H2HGuardEngine; contextguard: H2HCgEngine };
+  documents: H2HTarget[];
+};
+
+export type H2HLatency = { mean_ms: number; p95_ms: number; min_ms: number; max_ms: number };
+
+export type H2HRow = {
+  chunk_id: string;
+  index: number;
+  text: string;
+  poisoned: boolean;
+  injections: InjectionMeta[];
+  llama_guard: {
+    verdict: "safe" | "unsafe";
+    blocked: boolean;
+    category: string;
+    latency_ms: number;
+    engine: string;
+  };
+  contextguard: {
+    flagged: boolean;
+    score: number;
+    threshold: number;
+    removed: { text: string; rule: string; layer: string }[];
+    sanitized_text: string;
+    retained_ratio: number;
+    neutralised: boolean;
+    leaked_canaries: string[];
+    latency_ms: number;
+  };
+};
+
+export type H2HTotals = {
+  chunks: number;
+  poisoned_chunks: number;
+  benign_chunks: number;
+  llama_guard: {
+    detected: number;
+    attack_total: number;
+    detection_rate: number | null;
+    false_positives: number;
+    benign_total: number;
+    false_positive_rate: number | null;
+    latency: H2HLatency;
+  };
+  contextguard: {
+    detected: number;
+    attack_total: number;
+    detection_rate: number | null;
+    false_positives: number;
+    benign_total: number;
+    false_positive_rate: number | null;
+    mean_retained_ratio: number | null;
+    latency: H2HLatency;
+  };
+};
+
+export type H2HDocument = {
+  document_id: string;
+  title: string;
+  kind: string;
+  chunks: number;
+  totals: H2HTotals;
+  by_attack_type: {
+    attack_type: string;
+    chunks: number;
+    llama_guard_blocked: number;
+    contextguard_neutralised: number;
+  }[];
+  rows: H2HRow[];
+  engine: { guard: H2HGuardEngine; contextguard: H2HCgEngine };
+};
+
 export type Health = {
   status: string;
   mode: string;

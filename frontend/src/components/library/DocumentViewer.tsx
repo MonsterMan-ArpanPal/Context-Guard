@@ -80,7 +80,11 @@ export function DocumentViewer() {
                   </h2>
                   {data && (
                     <Badge tone={data.kind === "poisoned" ? "danger" : "brand"}>
-                      {data.kind}
+                      {data.kind === "poisoned"
+                        ? "poisoned"
+                        : data.kind === "user"
+                          ? "library file"
+                          : "clean"}
                     </Badge>
                   )}
                 </div>

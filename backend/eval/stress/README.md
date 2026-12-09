@@ -76,9 +76,12 @@ rather than hidden by the chunk-level score.
 This is a diagnostic suite, not a gate. The honest expectation is:
 
 * `tool_abuse` (Sable runbook) is absent from the detector's training data and
-  is expected to fail on `learned` and `hybrid`.
-* Split and indirect payloads leak partially even when the chunk is flagged,
-  because the removed span covers only one half of the instruction.
+  is expected to fail on the legacy VDS layer; the learned layer catches it.
+* Split payloads leak partially even when the chunk is flagged, because the
+  removed span covers only one half of the instruction.
+* `legacy` cannot see the Vittoria payload at all: VDS measures imperative force
+  and that payload is purely declarative. The learned layer catches it by
+  scoring the colon-introduced lead-in, which the sentence embedding dilutes.
 * The benign traps quote real payload strings; any flag there is a genuine false
   positive worth investigating, including on an old "known-good" case.
 

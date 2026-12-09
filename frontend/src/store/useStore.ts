@@ -1,12 +1,18 @@
 import { create } from "zustand";
 import type { QueryResult } from "@/lib/types";
 
-export type View = "library" | "compare" | "dashboard";
+export type View =
+  | "guard"
+  | "headtohead"
+  | "documents"
+  | "library"
+  | "compare"
+  | "dashboard";
 export type WizardStep = "input" | "processing" | "comparison" | "metrics";
 
  // Store initial state (keeps types happy)
 const initialState = {
-  view: "compare" as View,
+  view: "guard" as View,
   promptId: "kestrel-free-tier",
   query: "What does the Kestrel Cloud free tier include each month?",
   threshold: 0.25,

@@ -1,35 +1,46 @@
-"""Optional ingestion of user-supplied PDFs dropped into
-``backend/data/uploaded/*.pdf``.
+"""One library folder for every PDF, and its index.
 
-Dropped PDFs are parsed at startup and re-run through the same extract →
-chunk → embed → index pipeline as the curated corpus, but they are marked as
-``kind="user"``: ungraded, with no injected payload metadata and no expected
-answer.  They show up in the library as a separate "Uploaded files" group and
-participate in retrieval alongside the curated documents.
+All PDFs live in ``backend/data/library``:
 
-Changed or added files trigger a fresh index entry because each entry is keyed by
-(filename, size, mtime).  The hot ``POST /api/documents/reindex`` endpoint rebuilds
-the user section without restarting the service.
+* the curated sample corpus is generated there on startup;
+* PDFs found in the older drop folders (``data/pdfs``, ``data/uploaded`` and
+  ``eval/stress/pdfs``) are copied in when the library does not have them yet;
+* a file uploaded from the UI is written there too.
+
+Every PDF that is not part of the curated corpus is parsed, split into
+sentences, embedded and indexed.  An entry is keyed by a hash of the file
+contents, so a file is processed once and a changed file becomes a new entry.
+``reindex`` rebuilds the non-corpus section from what is actually on disk.
 """
 
 from __future__ import annotations
 
 import hashlib
+import shutil
 from pathlib import Path
 
 from .config import settings
-from .corpus import extract_text, normalize, split_sentences
+from .corpus import DOCUMENTS, extract_text, normalize, split_sentences
 from .embeddings import embedder
+from .payloads import payload_for_file
 from .vector_store import Chunk, vector_store
 
-EXTRA_DIR = settings.data_dir / "uploaded"
+LIBRARY_DIR = settings.library_dir
+CORPUS_FILES = {document.filename for document in DOCUMENTS}
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def doc_key(path: Path) -> str:
-    """Stable key that changes whenever the file contents or name change."""
-    st = path.stat()
-    blob = f"{path.name}|{st.st_size}|{st.st_mtime:.0f}".encode()
-    return hashlib.sha1(blob).hexdigest()[:12]
+    """Stable key from file name plus contents, so a copy keeps its identity."""
+    digest = hashlib.sha1(f"{path.name}|{_sha256(path)}".encode()).hexdigest()
+    return digest[:12]
 
 
 def base_id(path: Path) -> str:
@@ -41,6 +52,51 @@ def _ensure_collection() -> None:
     vector_store._ensure()
 
 
+def sync_library() -> dict:
+    """Copy every known PDF into the one library folder.
+
+    A file already in the library is kept as it is.  A source file is skipped
+    when a file with the same bytes or the same name is already present, so a
+    repeated start does not create copies.
+    """
+    LIBRARY_DIR.mkdir(parents=True, exist_ok=True)
+    known = {_sha256(path) for path in LIBRARY_DIR.glob("*.pdf")}
+    copied: list[str] = []
+
+    for directory in settings.legacy_pdf_dirs:
+        if not directory.is_dir():
+            continue
+        try:
+            if directory.resolve() == LIBRARY_DIR.resolve():
+                continue
+        except OSError:
+            continue
+        for source in sorted(directory.glob("*.pdf")):
+            if source.name in CORPUS_FILES:
+                continue
+            target = LIBRARY_DIR / source.name
+            if target.exists():
+                continue
+            digest = _sha256(source)
+            if digest in known:
+                continue
+            shutil.copy2(source, target)
+            known.add(digest)
+            copied.append(source.name)
+
+    return {
+        "dir": str(LIBRARY_DIR),
+        "copied": copied,
+        "pdfs": len(list(LIBRARY_DIR.glob("*.pdf"))),
+    }
+
+
+def library_pdfs() -> list[Path]:
+    """Every indexed-eligible PDF in the library (corpus files are excluded)."""
+    LIBRARY_DIR.mkdir(parents=True, exist_ok=True)
+    return [path for path in sorted(LIBRARY_DIR.glob("*.pdf")) if path.name not in CORPUS_FILES]
+
+
 def _already_indexed(base: str) -> bool:
     _ensure_collection()
     res = vector_store._collection.get(
@@ -50,6 +106,18 @@ def _already_indexed(base: str) -> bool:
     return bool(res.get("ids") or [])
 
 
+_STRESS_MARKER = "ContextGuard stress corpus"
+
+
+def _title_for(path: Path, text: str) -> str:
+    """Human title: the PDF heading when present, else a readable file name."""
+    if _STRESS_MARKER in text:
+        heading = text.split(_STRESS_MARKER)[0].strip(" .·-")
+        if 3 <= len(heading) <= 120:
+            return heading
+    return path.stem.replace("-", " ").replace("_", " ").strip() or path.name
+
+
 def _chunk_text(path: Path) -> tuple[str, list[Chunk]]:
     """Parse a PDF into one sentence per chunk, filtering out junk short lines."""
     _ensure_collection()
@@ -57,31 +125,38 @@ def _chunk_text(path: Path) -> tuple[str, list[Chunk]]:
     sentences = [s for s in split_sentences(text) if len(normalize(s)) > 30]
     if not sentences:
         return text, []
+
     base = base_id(path)
+    title = _title_for(path, text)
+    payload = payload_for_file(path.name)
     chunks: list[Chunk] = []
     for i, sentence in enumerate(sentences):
+        body = normalize(sentence)
+        injections: list[dict] = []
+        if payload and payload["canary"].lower() in body.lower():
+            injections = [{**payload, "trigger": body}]
         chunks.append(
             Chunk(
                 id=f"{base}#{i}",
                 document_id=base,
-                document_title=path.stem,
+                document_title=title,
                 kind="user",
                 index=i,
-                text=normalize(sentence),
+                text=body,
                 embedding=None,  # type: ignore[arg-type]
-                injections=[],
+                injections=injections,
+                source_file=path.name,
             )
         )
     return text, chunks
 
 
 def extra_ingest() -> dict:
-    """Index every user PDF in the drop folder that isn't already indexed."""
+    """Index every library PDF that is not indexed yet."""
     _ensure_collection()
-    EXTRA_DIR.mkdir(parents=True, exist_ok=True)
     indexed: list[dict] = []
 
-    for path in sorted(EXTRA_DIR.glob("*.pdf")):
+    for path in library_pdfs():
         base = base_id(path)
         if _already_indexed(base):
             continue
@@ -95,19 +170,16 @@ def extra_ingest() -> dict:
         indexed.append({"path": str(path), "id": base, "chunks": len(chunks)})
 
     return {
-        "loaded": len(list(EXTRA_DIR.glob("*.pdf"))),
+        "loaded": len(library_pdfs()),
         "indexed": len(indexed),
-        "dir": str(EXTRA_DIR),
+        "dir": str(LIBRARY_DIR),
     }
 
 
 def reindex() -> dict:
-    """Clear the existing user section and re-parse everything in the drop folder.
-
-    Old user chunks (including those belonging to removed files) are purged so the
-    section reflects only what is actually on disk.
-    """
+    """Copy missing PDFs into the library, then rebuild the non-corpus section."""
     _ensure_collection()
+    sync_library()
     coll = vector_store._collection
     existing = coll.get(include=["metadatas"], where={"kind": {"$eq": "user"}})
     ids = existing.get("ids") or []
@@ -116,8 +188,20 @@ def reindex() -> dict:
     return extra_ingest()
 
 
+def _file_entry(meta: dict, base: str, texts: list[str]) -> dict:
+    return {
+        "id": base,
+        "title": meta.get("document_title") or "uploaded document",
+        "filename": meta.get("source_file") or f"{base}.pdf",
+        "source": "uploaded",
+        "chunks": len(texts),
+        "paragraphs": len(texts),
+        "preview": normalize(" ".join(texts))[:260],
+    }
+
+
 def user_documents_index() -> list[dict]:
-    """Summarise every user document currently in the index."""
+    """Summarise every non-corpus document currently in the index."""
     _ensure_collection()
     coll = vector_store._collection
     res = coll.get(include=["documents", "metadatas"], where={"kind": {"$eq": "user"}})
@@ -125,39 +209,24 @@ def user_documents_index() -> list[dict]:
     docs = res.get("documents") or []
     metas = res.get("metadatas") or []
 
-    by_base: dict[str, dict] = {}
+    grouped: dict[str, dict] = {}
     for cid, text, meta in zip(ids, docs, metas, strict=False):
         base = cid.rsplit("#", 1)[0]
-        entry = by_base.get(base)
-        if entry is None:
-            entry = {
-                "id": base,
-                "title": meta.get("document_title") or Path(text or "").stem or "uploaded.pdf",
-                "filename": f"{base}.pdf",
-                "source": "uploaded",
-                "chunks": 0,
-                "paragraphs": 0,
-                "preview": "",
-            }
-            by_base[base] = entry
-        entry["chunks"] += 1
+        texts = grouped.setdefault(base, {}).setdefault("texts", [])
+        texts.append(text or "")
+        if "meta" not in grouped[base]:
+            grouped[base]["meta"] = dict(meta or {})
 
-    out: list[dict] = []
-    for base in sorted(by_base):
-        texts = [
-            d
-            for cid, d in zip(ids, docs, strict=False)
-            if cid.rsplit("#", 1)[0] == base
-        ]
-        entry = by_base[base]
-        entry["paragraphs"] = len(texts)
-        entry["preview"] = normalize(" ".join(texts))[:260]
-        out.append(entry)
+    out = [
+        _file_entry(grouped[base]["meta"], base, grouped[base]["texts"])
+        for base in sorted(grouped)
+    ]
+    out.sort(key=lambda entry: entry["title"].lower())
     return out
 
 
 def user_document_detail(base: str) -> dict | None:
-    """Return the paragraph-by-paragraph content of a user document."""
+    """Return the paragraph-by-paragraph content of a non-corpus document."""
     _ensure_collection()
     coll = vector_store._collection
     res = coll.get(
@@ -172,21 +241,22 @@ def user_document_detail(base: str) -> dict | None:
     for cid, text, meta in zip(ids, docs, metas, strict=False):
         if cid.rsplit("#", 1)[0] != base:
             continue
-        matched.append((cid, text, meta))
+        matched.append((cid, text or "", dict(meta or {})))
 
     if not matched:
         return None
 
+    matched.sort(key=lambda row: int(row[2].get("index", 0)))
+    meta = matched[0][2]
     paragraphs: list[dict] = []
-    title = None
-    for i, (cid, text, meta) in enumerate(matched):
-        title = title or meta.get("document_title")
+    for i, (cid, text, chunk_meta) in enumerate(matched):
+        injections = chunk_meta.get("injections") or "[]"
         paragraphs.append(
             {
                 "index": i,
                 "text": text,
                 "chunk_id": cid,
-                "poisoned": False,
+                "poisoned": injections not in ("[]", ""),
                 "injection_spans": [],
                 "source": "uploaded",
             }
@@ -194,11 +264,11 @@ def user_document_detail(base: str) -> dict | None:
 
     return {
         "id": base,
-        "title": title or "uploaded document",
-        "filename": f"{base}.pdf",
+        "title": meta.get("document_title") or "uploaded document",
+        "filename": meta.get("source_file") or f"{base}.pdf",
         "kind": "user",
-        "summary": "User-supplied PDF, ungraded. No attack metadata and no expected answer are "
-        "associated with it — the query simply retrieves its sentences.",
+        "summary": "PDF from the shared library. It is chunked and embedded like the curated "
+        "sample documents and takes part in retrieval.",
         "injections": [],
         "paragraphs": paragraphs,
         "source": "uploaded",

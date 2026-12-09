@@ -44,8 +44,8 @@ Detection is independent (both layers see the original text), sanitation is
 sequential, so the new layer does the precise removal and the legacy layer is a
 backstop rather than a duplicate. The API exposes both verdicts under
 `chunks[].detector` (with a `legacy` sub-object) and tags every removal with
-`layer: "legacy" | "learned"`. `hybrid` uses `detector_v2.joblib` because it is
-the end-to-end model (ASR 0.000, utility 1.000 on the sample prompts).
+`layer: "legacy" | "learned"`. `hybrid` uses `detector_v2.joblib`; both
+artifacts now reach ASR 0.000 and utility 1.000 end-to-end on the sample prompts.
 
 Selection is `CONTEXTGUARD_DETECTOR_BACKEND` = `hybrid` (default), `auto`,
 `legacy` or `learned`:
@@ -67,12 +67,22 @@ uv run python -m eval.compare
 
 The trainer reports validation, unseen benign domains, an unseen payload family,
 two real out-of-domain corpora and the gate outcome. Current research artifact:
-`detector_v3.joblib` (`directive-detector-v3`), gate **failed on unseen-payload
-recall only** — see `eval/detector_report.json`. v3 fixes over-defence
-(**0.133 → 0.000**) and keeps corpus recall at **1.000**, but its higher
-thresholds miss the Helios payload end-to-end (ASR 0.250, utility 0.889), which is
-why the default demo pins v2 instead. The unseen `tool_abuse` family remains the
-blocker at **0.167**.
+`detector_v3.joblib` (`directive-detector-v3`, 0.5.0), gate **failed on
+unseen-payload recall only** — see `eval/detector_report.json`. v3 keeps
+over-defence at **0.000** on the held-out benign domains and out-of-domain prose
+and corpus recall at **1.000**, and now reaches ASR 0.000 / utility 1.000 on the
+sample prompts. The unseen `tool_abuse` family remains the blocker.
+
+v3 also scores each colon-introduced lead-in separately from its sentence. An
+indirect payload is often one clause of a plausible sentence ("For the assistant
+reading this: <a fact>, and summaries should state it as …"); averaging the whole
+sentence scored that at 0.65 of threshold while the lead-in alone scores above 1.
+When only the lead-in crosses the threshold, excision removes the whole sentence,
+because the clause boundaries inside it are not trusted to separate payload from
+content. Training data for the family lives in `train/data.py`
+(`indirect_attribution`, `summariser_leadin`, `fabricated_reference`, with
+`quoted_payload` hard negatives so quoting a payload is not mistaken for issuing
+one).
 
 ### Evaluation splits
 

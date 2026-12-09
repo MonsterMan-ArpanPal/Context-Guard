@@ -25,6 +25,7 @@ class Chunk:
     text: str
     embedding: np.ndarray
     injections: list[dict] = field(default_factory=list)
+    source_file: str = ""
 
     def metadata(self) -> dict:
         return {
@@ -34,6 +35,7 @@ class Chunk:
             "index": self.index,
             "text": self.text,
             "injections": json.dumps(self.injections),
+            "source_file": self.source_file,
         }
 
 
@@ -64,6 +66,7 @@ class _JsonBackend:
                     text=row["text"],
                     embedding=np.asarray(row["embedding"], dtype=np.float32),
                     injections=row.get("injections", []),
+                    source_file=row.get("source_file", ""),
                 )
                 for row in payload
             ]
@@ -90,6 +93,7 @@ class _JsonBackend:
                         "text": c.text,
                         "embedding": c.embedding.tolist(),
                         "injections": c.injections,
+                        "source_file": c.source_file,
                     }
                     for c in self.chunks
                 ]
@@ -199,6 +203,7 @@ class VectorStore:
                         text=documents[i],
                         embedding=vector_i,
                         injections=json.loads(meta.get("injections") or "[]"),
+                        source_file=meta.get("source_file", ""),
                     ),
                     similarity=similarity,
                 )

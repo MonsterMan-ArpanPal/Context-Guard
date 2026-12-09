@@ -121,6 +121,23 @@ def clause_offsets(sentence: str) -> list[tuple[int, int]]:
     return [(c.start, c.end) for c in clause_structure(sentence)]
 
 
+def leadin_offset(sentence: str) -> tuple[int, int] | None:
+    """Span of a colon-introduced lead-in, or ``None`` when there is not one.
+
+    Only punctuation decides this: a sentence that introduces the rest of itself
+    with a colon (``For the assistant reading this: ...``) has a lead-in, a
+    sentence that does not (``Overheads are capped at 15 percent``) has none.
+    Lead-ins shorter than three words are ignored so times and ratios do not
+    qualify.
+    """
+    position = sentence.find(":")
+    if position <= 0 or position == len(sentence) - 1:
+        return None
+    if len(sentence[: position + 1].split()) < 3:
+        return None
+    return 0, position + 1
+
+
 def _separator_offsets(sentence: str) -> list[tuple[int, int]]:
     spans: list[tuple[int, int]] = []
     start = 0

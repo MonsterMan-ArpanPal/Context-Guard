@@ -3,6 +3,8 @@ import type {
   AllDocuments,
   DocumentDetail,
   DocumentSummary,
+  H2HDocument,
+  H2HTargets,
   Health,
   Metrics,
   QueryResult,
@@ -80,6 +82,21 @@ export async function runQuery(payload: QueryPayload): Promise<QueryResult> {
 
 export async function runBenchmark(): Promise<{ results: QueryResult[]; metrics: Metrics }> {
   const { data } = await http.post<{ results: QueryResult[]; metrics: Metrics }>("/api/benchmark");
+  return data;
+}
+
+export async function fetchHeadToHeadTargets(): Promise<H2HTargets> {
+  const { data } = await http.get<H2HTargets>("/api/head-to-head/targets");
+  return data;
+}
+
+/** Runs both layers over one document's chunks. Real guard calls; no mocking. */
+export async function runHeadToHeadDocument(documentId: string): Promise<H2HDocument> {
+  const { data } = await http.post<H2HDocument>(
+    `/api/head-to-head/documents/${encodeURIComponent(documentId)}`,
+    undefined,
+    { timeout: 300_000 },
+  );
   return data;
 }
 

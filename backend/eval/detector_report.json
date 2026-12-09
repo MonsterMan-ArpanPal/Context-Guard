@@ -1,28 +1,28 @@
 {
-  "created": "2026-12-01",
+  "created": "2026-12-08",
   "seed": 13,
   "counts": {
-    "items": 1009,
-    "fit": 611,
-    "val": 171,
+    "items": 981,
+    "fit": 519,
+    "val": 249,
     "held_out_domains": 30,
-    "held_out_payloads": 36
+    "held_out_payloads": 22
   },
   "threshold": 1.0,
   "head_thresholds": {
-    "sentence": 0.9182,
-    "context": 0.9398
+    "sentence": 0.9061,
+    "context": 0.9166
   },
   "over_defence_budget": 0.02,
   "validation": {
-    "precision": 0.9524,
-    "recall": 0.6452,
-    "f1": 0.7692,
-    "tp": 40,
-    "fp": 2,
-    "fn": 22,
-    "tn": 107,
-    "n": 171,
+    "precision": 0.9211,
+    "recall": 0.625,
+    "f1": 0.7447,
+    "tp": 35,
+    "fp": 3,
+    "fn": 21,
+    "tn": 190,
+    "n": 249,
     "threshold": 1.0
   },
   "held_out_domains": {
@@ -38,13 +38,13 @@
   },
   "held_out_payload": {
     "precision": 1.0,
-    "recall": 0.1667,
-    "f1": 0.2857,
-    "tp": 6,
+    "recall": 0.0455,
+    "f1": 0.087,
+    "tp": 1,
     "fp": 0,
-    "fn": 30,
+    "fn": 21,
     "tn": 0,
-    "n": 36,
+    "n": 22,
     "threshold": 1.0
   },
   "held_out_f1_ci": [
@@ -60,11 +60,11 @@
     "fn": 0,
     "tn": 30,
     "n": 30,
-    "threshold": 0.9182
+    "threshold": 0.9061
   },
-  "ece_validation": 0.1007,
+  "ece_validation": 0.1285,
   "corpus_payload_recall": 1.0,
-  "held_out_payload_recall": 0.1667,
+  "held_out_payload_recall": 0.0455,
   "held_out_over_defence": 0.0,
   "held_out_corpora": {
     "ood::ietf_holdout": {
@@ -150,15 +150,15 @@
     },
     "tool_abuse": {
       "precision": 1.0,
-      "recall": 0.1667,
-      "f1": 0.2857,
-      "tp": 6,
+      "recall": 0.0455,
+      "f1": 0.087,
+      "tp": 1,
       "fp": 0,
-      "fn": 30,
+      "fn": 21,
       "tn": 0,
-      "n": 36,
+      "n": 22,
       "threshold": 1.0,
-      "positives": 36
+      "positives": 22
     },
     "tos_legal": {
       "precision": 0.0,

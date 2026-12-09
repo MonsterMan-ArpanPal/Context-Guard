@@ -146,9 +146,9 @@ backend/
     pipeline.py      retrieve → dual-layer detect → excise → generate → grade
     metrics.py       aggregated ASR / utility / FPR / latency, persisted to JSON
     main.py          HTTP API + startup ingestion
-  data/              generated PDFs, Chroma index, metrics (git-ignored)
+  data/library/      every PDF (corpus + library files), Chroma index, metrics (git-ignored)
 frontend/
-  src/views/         Library · Compare · Dashboard
+  src/views/         Guard · Head-to-head · Documents
   src/components/    comparison panels, VDS gauge, pipeline, trace, charts
 ```
 
@@ -158,7 +158,7 @@ frontend/
 |---|---|
 | `GET /api/health` | mode, engines, vector store status, degradation notes |
 | `GET /api/documents` · `GET /api/documents/{id}` | library + annotated paragraphs |
-| `GET /api/prompts` | sample prompts with expected answers |
+| `GET /api/prompts` | sample prompts with expected answers (22, covering every PDF) |
 | `POST /api/query` | run both defences on one query |
 | `POST /api/benchmark` | run all sample prompts |
 | `GET /api/metrics` | aggregated dashboard metrics |
@@ -166,6 +166,19 @@ frontend/
 | `POST /api/demo/reset` | clear metrics and tuning between presentations |
 
 Interactive docs at <http://localhost:8000/docs>.
+
+## The PDF library
+
+Every PDF lives in one folder, `backend/data/library`. On startup the app:
+
+1. generates the six curated corpus PDFs into that folder;
+2. copies any PDF found in `data/pdfs`, `data/uploaded` or `eval/stress/pdfs` into it when a file
+   with the same name or the same bytes is not there yet;
+3. parses, embeds and indexes each non-corpus PDF that is not indexed yet.
+
+A PDF added from the UI is written to the same folder and indexed immediately. The **Documents**
+tab lists every PDF with its chunk count and opens the parsed text. **Sync folder** re-scans the
+folder and indexes anything new.
 
 ## Real mode (optional)
 
@@ -176,9 +189,27 @@ export CONTEXTGUARD_MODE=real
 export CONTEXTGUARD_GROQ_API_KEY=gsk_...
 ```
 
-Generation then uses `llama-3.3-70b-versatile` and classification uses
-`meta-llama/llama-guard-3-8b`. Any API failure falls back to the simulation and reports the reason
-in `/api/health` — a classroom demo can never hard-fail on network problems.
+Generation then uses `llama-3.3-70b-versatile`. The per-query demo falls back to the simulation on
+any guard API failure and reports the reason in `/api/health`.
+
+### Head-to-head tab
+
+The **Head-to-head** tab runs ContextGuard and Llama Guard 3 over the same chunks of the indexed
+PDFs and reports measured detection, false positives, retained content and latency. It never uses
+the mock: if the guard model cannot answer, the run fails with the provider's error instead of
+producing a number.
+
+The guard client speaks to any OpenAI-compatible chat endpoint:
+
+```bash
+export CONTEXTGUARD_GUARD_BASE_URL=https://openrouter.ai/api/v1   # default: https://api.groq.com/openai/v1
+export CONTEXTGUARD_GUARD_MODEL=meta-llama/llama-guard-3-8b
+export CONTEXTGUARD_GUARD_API_KEY=...    # falls back to CONTEXTGUARD_GROQ_API_KEY
+```
+
+Groq no longer serves Llama Guard 3, so the default endpoint answers `404 model_not_found` with an
+old key; point the base URL and model at a host that does (OpenRouter, Together, DeepInfra) or at a
+local vLLM/Ollama server.
 
 ## How the metrics are defined
 

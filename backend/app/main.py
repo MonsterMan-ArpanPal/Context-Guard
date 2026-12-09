@@ -10,18 +10,18 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 
-from . import __version__
+from . import __version__, head_to_head
 from .config import settings
 from .corpus import DOCUMENTS
 from .embeddings import embedder
 from .extra_ingest import (
-    EXTRA_DIR,
+    LIBRARY_DIR,
     _ensure_collection,
     reindex,
     user_document_detail,
     user_documents_index,
 )
-from .guards import llama_guard
+from .guards import GuardUnavailable, llama_guard
 from .ingestion import document_index, ingest
 from .learned.detector import detector_for_backend
 from .llm import llm
@@ -51,6 +51,9 @@ async def lifespan(app: FastAPI):
     await run_in_threadpool(sanitizer.sanitize, "The system is ready.")
     # Build the instruction/content centroid axes once, off the query path.
     await run_in_threadpool(directions)
+    # Copy any PDF that is not in the shared library yet and (re)index every
+    # non-corpus file, so a file dropped into an old folder is picked up too.
+    await run_in_threadpool(reindex)
     # Load sentence embeddings for any uploaded documents the startup ingest picked
     # up, so the first query that reaches one does not pay an embedding cost inside
     # the measured window.
@@ -115,7 +118,7 @@ def health() -> HealthResponse:
             "embeddings": embedder.name,
         },
         vector_store=vector_store.stats(),
-        documents=len(DOCUMENTS),
+        documents=len(DOCUMENTS) + len(user_documents_index()),
         chunks=vector_store.stats().get("chunks", 0),
         notes=list(dict.fromkeys(notes)),
         detector={
@@ -187,10 +190,11 @@ MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 async def upload_document(request: Request, filename: str) -> dict:
     """Accept a PDF sent as the raw request body and index it.
 
-    The body is written to ``data/uploaded/`` and the user section is rebuilt so
-    the new sentences join retrieval immediately. Raw bytes (rather than
-    multipart) keep the service free of an extra form-parsing dependency; the
-    client sends ``Content-Type: application/pdf`` and the name as a query param.
+    The body is written to the shared library folder (``data/library/``) and the
+    non-corpus section is rebuilt so the new sentences join retrieval immediately.
+    A file with the same name is replaced. Raw bytes (rather than multipart) keep
+    the service free of an extra form-parsing dependency; the client sends
+    ``Content-Type: application/pdf`` and the name as a query param.
     """
     name = Path(filename).name
     if not name or Path(name).suffix.lower() != ".pdf":
@@ -202,8 +206,8 @@ async def upload_document(request: Request, filename: str) -> dict:
     if len(payload) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="PDF is larger than 20 MB")
 
-    EXTRA_DIR.mkdir(parents=True, exist_ok=True)
-    destination = EXTRA_DIR / name
+    LIBRARY_DIR.mkdir(parents=True, exist_ok=True)
+    destination = LIBRARY_DIR / name
     destination.write_bytes(payload)
 
     try:
@@ -222,6 +226,23 @@ async def upload_document(request: Request, filename: str) -> dict:
         await run_in_threadpool(sentence_index.warm, user_chunks)
 
     return {"filename": name, **result, "documents": user_documents_index()}
+
+
+@app.get("/api/head-to-head/targets")
+def head_to_head_targets() -> dict:
+    """Documents the live comparison can run over, plus engine availability."""
+    return head_to_head.targets()
+
+
+@app.post("/api/head-to-head/documents/{document_id}")
+async def head_to_head_document(document_id: str) -> dict:
+    """Run ContextGuard and Llama Guard 3 over one document's real chunks."""
+    try:
+        return await run_in_threadpool(head_to_head.run_document, document_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Document not found") from exc
+    except GuardUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @app.post("/api/documents/reindex")

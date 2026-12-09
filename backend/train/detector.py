@@ -267,12 +267,13 @@ def main() -> None:
         ARTIFACT.parent.mkdir(parents=True, exist_ok=True)
         meta = {
             "name": "directive-detector-v3",
-            "version": "0.4.1",
+            "version": "0.5.0",
             "created": date.today().isoformat(),
             "encoder": "all-MiniLM-L6-v2",
             "context_window": 1,
             "features": "dual head: sentence (384-d) | sentence + cosine(sentence, title+neighbours)",
             "decision": "union of calibrated heads, strength = max(p_sentence/t_s, p_context/t_c)",
+            "granularity": "sentence, plus each colon-introduced lead-in scored separately",
             "thresholds": {"sentence": round(t_s, 6), "context": round(t_c, 6)},
             "calibration": "sigmoid (CalibratedClassifierCV, cv=3), joint threshold search",
             "held_out_domain_f1": domain_metrics["f1"],

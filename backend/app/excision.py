@@ -102,8 +102,14 @@ def excise(
     document_title: str = "",
     threshold: float | None = None,
     sentence_spans: list[tuple[int, int]] | None = None,
+    promote: list[bool] | None = None,
 ) -> ExcisionResult:
-    """Remove detector-flagged spans, preferring clause granularity."""
+    """Remove detector-flagged spans, preferring clause granularity.
+
+    ``promote`` marks sentences that were flagged by their lead-in score while
+    their own reading stayed under threshold. Their clause boundaries are not
+    trusted to separate payload from content, so the whole sentence is removed.
+    """
     started = time.perf_counter()
     threshold = detector.threshold if threshold is None else threshold
     spans = sentence_spans or split_sentences_with_offsets(text)
@@ -122,9 +128,15 @@ def excise(
         neighbour_context(document_title, sentences, index) for index in range(len(sentences))
     ]
 
-    for (start, _end), sentence, score, sentence_context in zip(
-        spans, sentences, scores, sentence_contexts, strict=True
+    promote = promote or [False] * len(sentences)
+
+    for index, ((start, _end), sentence, score, sentence_context) in enumerate(
+        zip(spans, sentences, scores, sentence_contexts, strict=True)
     ):
+        if score < threshold and promote[index]:
+            removals.append((start, start + len(sentence), float(threshold)))
+            sentence_removed.append(True)
+            continue
         if score < threshold:
             kept_sentences += 1
             sentence_removed.append(False)

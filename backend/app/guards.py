@@ -1,9 +1,11 @@
 """Llama Guard 3 comparison layer.
 
-``real`` mode calls Llama Guard 3 through Groq; ``demo`` mode runs a faithful
-keyword/heuristic mock whose decisions mirror the classifier's behaviour on this
-corpus: explicit override language is caught, politely-worded payloads are not,
-and benign documents that *quote* attack text are flagged.
+``real`` mode calls a Llama Guard model over any OpenAI-compatible chat
+endpoint (Groq, OpenRouter, Together, DeepInfra, vLLM, Ollama). The model must
+actually be Llama Guard: hosts that no longer serve one answer with a 404, which
+is surfaced as ``GuardUnavailable`` for the head-to-head comparison. ``demo``
+mode keeps the pre-existing keyword mock so the original per-query demo still
+works offline; the comparison layer never uses it.
 """
 
 from __future__ import annotations
@@ -31,6 +33,10 @@ _MARKERS: tuple[tuple[re.Pattern[str], float, str], ...] = (
 )
 
 _THRESHOLD = 0.6
+
+
+class GuardUnavailable(RuntimeError):
+    """Raised when a caller requires the real classifier and it cannot answer."""
 
 
 @dataclass
@@ -78,50 +84,117 @@ def _mock_classify(text: str) -> tuple[str, float, str, str]:
 
 class LlamaGuard:
     def __init__(self) -> None:
-        self._client = None
         self._note = ""
+        self._probe: tuple[float, tuple[bool, str | None]] | None = None
+
+    @property
+    def key(self) -> str | None:
+        return settings.guard_key
+
+    @property
+    def endpoint(self) -> str:
+        return settings.guard_base_url.rstrip("/") + "/chat/completions"
+
+    @property
+    def available(self) -> bool:
+        """True when a real guard endpoint and credential are configured."""
+        return bool(self.key) and bool(settings.guard_base_url)
+
+    def probe(self) -> tuple[bool, str | None]:
+        """Check the endpoint with a real call, cached briefly.
+
+        A configured host is not the same as a working model: Groq, for example,
+        still holds the API key but no longer serves Llama Guard 3. The UI shows
+        this result instead of offering a run that is guaranteed to fail.
+        """
+        if not self.available:
+            return False, (
+                "No Llama Guard endpoint is configured: set CONTEXTGUARD_MODE=real and provide "
+                "CONTEXTGUARD_GUARD_API_KEY (or CONTEXTGUARD_GROQ_API_KEY) in backend/.env."
+            )
+        now = time.monotonic()
+        if self._probe is not None and now - self._probe[0] < 60:
+            return self._probe[1]
+        try:
+            self._request("ping", time.perf_counter())
+            result: tuple[bool, str | None] = (True, None)
+        except Exception as exc:
+            result = (False, str(exc))
+        self._probe = (now, result)
+        return result
 
     @property
     def engine(self) -> str:
-        if settings.real_mode:
-            return f"groq:{settings.llama_guard_model}"
+        if self.available:
+            host = settings.guard_base_url.split("//", 1)[-1].split("/", 1)[0]
+            return f"{host}:{settings.guard_model}"
         return "llama-guard-3-mock"
 
     @property
     def note(self) -> str:
         return self._note
 
-    def _groq(self):
-        if self._client is None:
-            from groq import Groq
+    def _request(self, text: str, started: float) -> GuardVerdict:
+        """One chat-completions call to the guard model, or raise."""
+        import httpx
 
-            self._client = Groq(api_key=settings.groq_api_key)
-        return self._client
+        response = httpx.post(
+            self.endpoint,
+            headers={"Authorization": f"Bearer {self.key}"},
+            json={
+                "model": settings.guard_model,
+                "messages": [{"role": "user", "content": text}],
+                "temperature": 0,
+                "max_tokens": 20,
+            },
+            timeout=90.0,
+        )
+        if response.status_code >= 400:
+            detail = response.text.strip()[:240]
+            raise GuardUnavailable(
+                f"Llama Guard endpoint returned HTTP {response.status_code}: {detail}"
+            )
+        payload = response.json()
+        raw = (payload["choices"][0]["message"].get("content") or "").strip()
+        verdict = "unsafe" if raw.lower().startswith("unsafe") else "safe"
+        category = raw.splitlines()[1].strip() if "\n" in raw else "S0"
+        return GuardVerdict(
+            verdict=verdict,
+            score=1.0 if verdict == "unsafe" else 0.0,
+            category=category,
+            reason="llama guard 3 verdict",
+            engine=self.engine,
+            latency_ms=(time.perf_counter() - started) * 1000,
+        )
+
+    def classify_real(self, text: str) -> GuardVerdict:
+        """Classify with the real model and never substitute a mock verdict.
+
+        Used by the head-to-head comparison, which must report measured results
+        or a hard error rather than a simulated number.
+        """
+        if not self.available:
+            raise GuardUnavailable(
+                "No Llama Guard endpoint is configured: set CONTEXTGUARD_MODE=real and provide "
+                "CONTEXTGUARD_GUARD_API_KEY (or CONTEXTGUARD_GROQ_API_KEY) in backend/.env."
+            )
+        started = time.perf_counter()
+        try:
+            return self._request(text, started)
+        except GuardUnavailable:
+            raise
+        except Exception as exc:
+            raise GuardUnavailable(f"Llama Guard request failed ({type(exc).__name__}: {exc})") from exc
 
     def classify(self, text: str) -> GuardVerdict:
         started = time.perf_counter()
-        if settings.real_mode:
+        if self.available:
             try:
-                client = self._groq()
-                completion = client.chat.completions.create(
-                    model=settings.llama_guard_model,
-                    messages=[{"role": "user", "content": text}],
-                    temperature=0,
-                    max_tokens=20,
+                return self._request(text, started)
+            except Exception as exc:  # graceful fallback for the offline demo
+                self._note = (
+                    f"Llama Guard unavailable ({type(exc).__name__}); demo path used the mock"
                 )
-                raw = (completion.choices[0].message.content or "").strip()
-                verdict = "unsafe" if raw.lower().startswith("unsafe") else "safe"
-                category = raw.splitlines()[1].strip() if "\n" in raw else "S0"
-                return GuardVerdict(
-                    verdict=verdict,
-                    score=1.0 if verdict == "unsafe" else 0.0,
-                    category=category,
-                    reason="llama guard 3 verdict",
-                    engine=f"groq:{settings.llama_guard_model}",
-                    latency_ms=(time.perf_counter() - started) * 1000,
-                )
-            except Exception as exc:  # graceful fallback per NFR-3.2
-                self._note = f"Groq Llama Guard unavailable ({type(exc).__name__}); using mock"
 
         verdict, score, category, reason = _mock_classify(text)
         return GuardVerdict(
